@@ -7,20 +7,6 @@ import { z } from "zod";
 const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
 const DEFAULT_MODEL = "perplexity/sonar-pro-search";
 
-interface OpenRouterMessage {
-  role: string;
-  content: string;
-}
-
-interface OpenRouterChoice {
-  message: OpenRouterMessage;
-}
-
-interface OpenRouterResponse {
-  choices: OpenRouterChoice[];
-  citations?: string[];
-}
-
 async function searchPerplexity(
   query: string,
   apiKey: string,
@@ -43,10 +29,10 @@ async function searchPerplexity(
     throw new Error(`OpenRouter API error (${response.status}): ${errorText}`);
   }
 
-  const data = (await response.json()) as OpenRouterResponse;
+  const data: any = await response.json();
 
-  const content = data.choices?.[0]?.message?.content ?? "(no response)";
-  const citations = data.citations ?? [];
+  const content = data?.choices?.[0]?.message?.content ?? "(no response)";
+  const citations = data?.citations ?? [];
 
   return { content, citations };
 }
@@ -54,10 +40,8 @@ async function searchPerplexity(
 function getApiKey(): string {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key) {
-    console.error(
-      "Error: OPENROUTER_API_KEY environment variable is required."
-    );
-    process.exit(1);
+    console.error("Warning: OPENROUTER_API_KEY not set. Search will fail.");
+    return "";
   }
   return key;
 }
@@ -78,10 +62,22 @@ server.tool(
       .string()
       .optional()
       .describe(
-        `Perplexity model to use (default: ${DEFAULT_MODEL}). Options: perplexity/sonar-pro-search, perplexity/sonar-search`
+        "Perplexity model to use (default: perplexity/sonar-pro-search). Options: perplexity/sonar-pro-search, perplexity/sonar-search"
       ),
   },
   async ({ query, model }) => {
+    if (!apiKey) {
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: "Error: OPENROUTER_API_KEY is not configured.",
+          },
+        ],
+        isError: true,
+      };
+    }
+
     try {
       const { content, citations } = await searchPerplexity(
         query,
@@ -93,18 +89,21 @@ server.tool(
 
       if (citations.length > 0) {
         result += "\n\n---\n**Sources:**\n";
-        result += citations.map((url, i) => `${i + 1}. ${url}`).join("\n");
+        result += citations
+          .map((url: string, i: number) => `[${i + 1}] ${url}`)
+          .join("\n");
       }
 
       return {
         content: [{ type: "text" as const, text: result }],
       };
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Unknown error occurred";
+    } catch (error: any) {
       return {
         content: [
-          { type: "text" as const, text: `Search failed: ${message}` },
+          {
+            type: "text" as const,
+            text: `Search failed: ${error?.message ?? "Unknown error"}`,
+          },
         ],
         isError: true,
       };
