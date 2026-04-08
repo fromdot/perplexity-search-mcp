@@ -20,10 +20,25 @@ async function searchPerplexity(query, apiKey, model = DEFAULT_MODEL) {
         const errorText = await response.text();
         throw new Error(`OpenRouter API error (${response.status}): ${errorText}`);
     }
-    const data = await response.json();
-    const content = data?.choices?.[0]?.message?.content ?? "(no response)";
-    const citations = data?.citations ?? [];
-    return { content, citations };
+    const data = (await response.json());
+    const content = data.choices?.[0]?.message?.content ?? "(no response)";
+    // Extract citations from annotations (OpenRouter/Perplexity format)
+    const annotations = data.choices?.[0]?.message?.annotations ?? [];
+    const sources = annotations
+        .filter((a) => a.type === "url_citation")
+        .map((a) => ({
+        url: a.url_citation.url,
+        title: a.url_citation.title,
+    }));
+    // Deduplicate by URL while preserving order
+    const seen = new Set();
+    const uniqueSources = sources.filter((s) => {
+        if (seen.has(s.url))
+            return false;
+        seen.add(s.url);
+        return true;
+    });
+    return { content, sources: uniqueSources };
 }
 function getApiKey() {
     const key = process.env.OPENROUTER_API_KEY;
@@ -43,26 +58,23 @@ server.tool("perplexity_search", "Search the web using Perplexity Sonar Pro. Ret
     model: z
         .string()
         .optional()
-        .describe("Perplexity model to use (default: perplexity/sonar-pro-search). Options: perplexity/sonar-pro-search, perplexity/sonar-search"),
+        .describe(`Perplexity model to use (default: ${DEFAULT_MODEL}). Options: perplexity/sonar-pro-search, perplexity/sonar-search`),
 }, async ({ query, model }) => {
     if (!apiKey) {
         return {
             content: [
-                {
-                    type: "text",
-                    text: "Error: OPENROUTER_API_KEY is not configured.",
-                },
+                { type: "text", text: "Error: OPENROUTER_API_KEY is not configured." },
             ],
             isError: true,
         };
     }
     try {
-        const { content, citations } = await searchPerplexity(query, apiKey, model ?? DEFAULT_MODEL);
+        const { content, sources } = await searchPerplexity(query, apiKey, model ?? DEFAULT_MODEL);
         let result = content;
-        if (citations.length > 0) {
+        if (sources.length > 0) {
             result += "\n\n---\n**Sources:**\n";
-            result += citations
-                .map((url, i) => `[${i + 1}] ${url}`)
+            result += sources
+                .map((s, i) => `[${i + 1}] [${s.title}](${s.url})`)
                 .join("\n");
         }
         return {
@@ -70,12 +82,10 @@ server.tool("perplexity_search", "Search the web using Perplexity Sonar Pro. Ret
         };
     }
     catch (error) {
+        const message = error instanceof Error ? error.message : "Unknown error occurred";
         return {
             content: [
-                {
-                    type: "text",
-                    text: `Search failed: ${error?.message ?? "Unknown error"}`,
-                },
+                { type: "text", text: `Search failed: ${message}` },
             ],
             isError: true,
         };
@@ -90,4 +100,3 @@ main().catch((error) => {
     console.error("Fatal error:", error);
     process.exit(1);
 });
-//# sourceMappingURL=index.js.map

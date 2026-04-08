@@ -7,11 +7,36 @@ import { z } from "zod";
 const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
 const DEFAULT_MODEL = "perplexity/sonar-pro-search";
 
+interface UrlCitation {
+  type: "url_citation";
+  url_citation: {
+    url: string;
+    title: string;
+    start_index: number;
+    end_index: number;
+  };
+}
+
+interface OpenRouterMessage {
+  role: string;
+  content: string;
+  annotations?: UrlCitation[];
+}
+
+interface OpenRouterChoice {
+  message: OpenRouterMessage;
+}
+
+interface OpenRouterResponse {
+  choices: OpenRouterChoice[];
+  citations?: string[];
+}
+
 async function searchPerplexity(
   query: string,
   apiKey: string,
   model: string = DEFAULT_MODEL
-): Promise<{ content: string; citations: string[] }> {
+): Promise<{ content: string; sources: Array<{ url: string; title: string }> }> {
   const response = await fetch(OPENROUTER_API_URL, {
     method: "POST",
     headers: {
@@ -29,18 +54,36 @@ async function searchPerplexity(
     throw new Error(`OpenRouter API error (${response.status}): ${errorText}`);
   }
 
-  const data: any = await response.json();
+  const data = (await response.json()) as OpenRouterResponse;
 
-  const content = data?.choices?.[0]?.message?.content ?? "(no response)";
-  const citations = data?.citations ?? [];
+  const content = data.choices?.[0]?.message?.content ?? "(no response)";
 
-  return { content, citations };
+  // Extract citations from annotations (OpenRouter/Perplexity format)
+  const annotations = data.choices?.[0]?.message?.annotations ?? [];
+  const sources = annotations
+    .filter((a): a is UrlCitation => a.type === "url_citation")
+    .map((a) => ({
+      url: a.url_citation.url,
+      title: a.url_citation.title,
+    }));
+
+  // Deduplicate by URL while preserving order
+  const seen = new Set<string>();
+  const uniqueSources = sources.filter((s) => {
+    if (seen.has(s.url)) return false;
+    seen.add(s.url);
+    return true;
+  });
+
+  return { content, sources: uniqueSources };
 }
 
 function getApiKey(): string {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key) {
-    console.error("Warning: OPENROUTER_API_KEY not set. Search will fail.");
+    console.error(
+      "Warning: OPENROUTER_API_KEY not set. Search will fail."
+    );
     return "";
   }
   return key;
@@ -62,24 +105,21 @@ server.tool(
       .string()
       .optional()
       .describe(
-        "Perplexity model to use (default: perplexity/sonar-pro-search). Options: perplexity/sonar-pro-search, perplexity/sonar-search"
+        `Perplexity model to use (default: ${DEFAULT_MODEL}). Options: perplexity/sonar-pro-search, perplexity/sonar-search`
       ),
   },
   async ({ query, model }) => {
     if (!apiKey) {
       return {
         content: [
-          {
-            type: "text" as const,
-            text: "Error: OPENROUTER_API_KEY is not configured.",
-          },
+          { type: "text" as const, text: "Error: OPENROUTER_API_KEY is not configured." },
         ],
         isError: true,
       };
     }
 
     try {
-      const { content, citations } = await searchPerplexity(
+      const { content, sources } = await searchPerplexity(
         query,
         apiKey,
         model ?? DEFAULT_MODEL
@@ -87,23 +127,22 @@ server.tool(
 
       let result = content;
 
-      if (citations.length > 0) {
+      if (sources.length > 0) {
         result += "\n\n---\n**Sources:**\n";
-        result += citations
-          .map((url: string, i: number) => `[${i + 1}] ${url}`)
+        result += sources
+          .map((s, i) => `[${i + 1}] [${s.title}](${s.url})`)
           .join("\n");
       }
 
       return {
         content: [{ type: "text" as const, text: result }],
       };
-    } catch (error: any) {
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Unknown error occurred";
       return {
         content: [
-          {
-            type: "text" as const,
-            text: `Search failed: ${error?.message ?? "Unknown error"}`,
-          },
+          { type: "text" as const, text: `Search failed: ${message}` },
         ],
         isError: true,
       };
